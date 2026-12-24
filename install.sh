@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Trails install.
 #   ./install.sh               -> ~/.local            (no sudo)
+#   ./install.sh --release   build an optimised copy in build-release/, install that
 #   ./install.sh --system      -> /usr/local          (sudo if not writable)
 #   ./install.sh --prefix DIR  -> DIR
 #   --build                    -> run ./build.sh first
@@ -16,6 +17,16 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 
+# --release (see above) may go anywhere on the line: note it, drop it from the
+# options the rest of this script reads.
+RELEASE=0
+BUILD_TREE=build
+rel_args=()
+for a in "$@"; do
+    if [ "$a" = --release ]; then RELEASE=1; BUILD_TREE=build-release; else rel_args+=("$a"); fi
+done
+set -- ${rel_args[@]+"${rel_args[@]}"}
+
 APP=trails
 ID=io.github.scott8420.Trails
 PREFIX="$HOME/.local"
@@ -28,15 +39,21 @@ while [[ $# -gt 0 ]]; do
         --prefix) shift; PREFIX="${1:?--prefix needs a directory}" ;;
         --build)  DO_BUILD=1 ;;
         --no-helper) DO_HELPER=0 ;;
-        -h|--help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+        -h|--help) sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
         *) echo "install.sh: unknown option '$1'" >&2; exit 2 ;;
     esac
     shift
 done
 PREFIX="${PREFIX%/}"
 
-(( DO_BUILD )) && ./build.sh
-[[ -x build/$APP ]] || { echo "install.sh: build/$APP not found -- run ./build.sh (or pass --build)" >&2; exit 1; }
+if [ "$RELEASE" = 1 ]; then
+    [ "${SKIP_DEPS:-0}" = 1 ] || ./build.sh --deps
+    cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release
+    cmake --build build-release --target trails trails-helper -j"$(nproc)"
+else
+    (( DO_BUILD )) && ./build.sh
+fi
+[[ -x $BUILD_TREE/$APP ]] || { echo "install.sh: $BUILD_TREE/$APP not found -- run ./build.sh (or pass --build)" >&2; exit 1; }
 
 # sudo only when the prefix isn't writable by us.
 probe="$PREFIX"; while [[ ! -e "$probe" ]]; do probe="$(dirname "$probe")"; done
@@ -56,7 +73,7 @@ put() {  # put MODE SRC DEST
     $SUDO install -Dm"$1" "$2" "$3"
     files+=("$3")
 }
-put 755 "build/$APP"                    "$BIN/$APP"
+put 755 "$BUILD_TREE/$APP"                    "$BIN/$APP"
 put 644 "$tmp/$ID.desktop"              "$APPS/$ID.desktop"
 put 644 "data/$ID.svg"                  "$ICONS/scalable/apps/$ID.svg"
 put 644 "data/$ID-symbolic.svg"         "$ICONS/symbolic/apps/$ID-symbolic.svg"
@@ -76,7 +93,7 @@ printf '  %s\n' "${files[@]}"
 # policies from /usr/share/polkit-1/actions. Trails refuses a helper that is
 # not root-owned (src/Elevate.cpp).
 if (( DO_HELPER )); then
-    [[ -x build/trails-helper ]] || { echo "install.sh: build/trails-helper not found -- run ./build.sh" >&2; exit 1; }
+    [[ -x $BUILD_TREE/trails-helper ]] || { echo "install.sh: $BUILD_TREE/trails-helper not found -- run ./build.sh" >&2; exit 1; }
     HSUDO=""; [[ $EUID -eq 0 ]] || HSUDO=sudo
     HELPER=/usr/local/libexec/trails/trails-helper
     POLICY=/usr/share/polkit-1/actions/$ID.policy
@@ -84,7 +101,7 @@ if (( DO_HELPER )); then
     echo "Installing the privileged helper (root-owned; may ask for your password):"
     sed "s|@HELPER@|$HELPER|g" "data/$ID.policy.in" > "$tmp/$ID.policy"
     printf '%s\n' "$HELPER" "$POLICY" "$HMAN" > "$tmp/helper-manifest"
-    $HSUDO install -Dm755 -o root -g root "build/trails-helper" "$HELPER"
+    $HSUDO install -Dm755 -o root -g root "$BUILD_TREE/trails-helper" "$HELPER"
     $HSUDO install -Dm644 -o root -g root "$tmp/$ID.policy"     "$POLICY"
     $HSUDO install -Dm644 -o root -g root "$tmp/helper-manifest" "$HMAN"
     printf '  %s\n' "$HELPER" "$POLICY" "$HMAN"
